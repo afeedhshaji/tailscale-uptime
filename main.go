@@ -12,13 +12,15 @@ import (
 	"time"
 
 	"github.com/joho/godotenv"
+	"golang.org/x/oauth2/clientcredentials"
 )
 
 // ---------- Config ----------
 
 type Config struct {
 	Tailnet         string
-	APIKey          string
+	ClientID        string
+	ClientSecret    string
 	DiscordWebhook  string
 	PollInterval    time.Duration
 	OnlineFreshness time.Duration
@@ -27,7 +29,8 @@ type Config struct {
 func getConfig() (Config, error) {
 	c := Config{
 		Tailnet:         os.Getenv("TAILSCALE_TAILNET"),
-		APIKey:          os.Getenv("TAILSCALE_API_KEY"),
+		ClientID:        os.Getenv("TAILSCALE_OAUTH_ID"),
+		ClientSecret:    os.Getenv("TAILSCALE_OAUTH_SECRET"),
 		DiscordWebhook:  os.Getenv("DISCORD_WEBHOOK_URL"),
 		PollInterval:    30 * time.Second,
 		OnlineFreshness: 120 * time.Second,
@@ -45,8 +48,11 @@ func getConfig() (Config, error) {
 	if c.Tailnet == "" {
 		return c, errors.New("TAILSCALE_TAILNET is required")
 	}
-	if c.APIKey == "" {
-		return c, errors.New("TAILSCALE_API_KEY is required")
+	if c.ClientID == "" {
+		return c, errors.New("TAILSCALE_OAUTH_ID is required")
+	}
+	if c.ClientSecret == "" {
+		return c, errors.New("TAILSCALE_OAUTH_SECRET is required")
 	}
 	if c.DiscordWebhook == "" {
 		return c, errors.New("DISCORD_WEBHOOK_URL is required")
@@ -94,18 +100,12 @@ func sendDiscord(ctx context.Context, webhookURL, content string) error {
 
 type TSClient struct {
 	Tailnet string
-	APIKey  string
+	Client  *http.Client
 }
 
-func (c *TSClient) ListDevices(ctx context.Context) ([]Device, error) {
+func (c *TSClient) ListDevices() ([]Device, error) {
 	url := fmt.Sprintf("https://api.tailscale.com/api/v2/tailnet/%s/devices", c.Tailnet)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.SetBasicAuth(c.APIKey, "")
-
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.Client.Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -151,8 +151,15 @@ func main() {
 		log.Fatalf("config error: %v", err)
 	}
 
-	ts := &TSClient{Tailnet: cfg.Tailnet, APIKey: cfg.APIKey}
 	ctx := context.Background()
+
+	var oauthConfig = &clientcredentials.Config{
+		ClientID:     cfg.ClientID,
+		ClientSecret: cfg.ClientSecret,
+		TokenURL:     "https://api.tailscale.com/api/v2/oauth/token",
+	}
+
+	ts := &TSClient{Tailnet: cfg.Tailnet, Client: oauthConfig.Client(ctx)}
 
 	// Remember last known status per device ID.
 	last := map[string]bool{}
@@ -165,7 +172,7 @@ func main() {
 	for {
 		select {
 		case <-ticker.C:
-			devs, err := ts.ListDevices(ctx)
+			devs, err := ts.ListDevices()
 			if err != nil {
 				log.Printf("error listing devices: %v", err)
 				continue
